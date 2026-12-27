@@ -9,7 +9,10 @@ import requests
 
 app = Flask(__name__)
 
-# Open-Meteo API endpoints
+# ------------------------------------------------------------
+# API CONFIGURATION
+# ------------------------------------------------------------
+
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -52,20 +55,118 @@ WEATHER_CODES = {
 }
 
 
-def get_weather_description(code):
-    """Convert an Open-Meteo weather code into readable text."""
-    return WEATHER_CODES.get(code, "Unknown weather condition")
-
-
 # ------------------------------------------------------------
-# COMMON ERROR RESPONSE
+# COMMON HELPER FUNCTIONS
 # ------------------------------------------------------------
 
 def error_response(message, status_code):
+    """Return a consistent JSON error response."""
+
     return jsonify({
         "success": False,
         "error": message
     }), status_code
+
+
+def get_weather_description(code):
+    """Convert a WMO weather code into readable text."""
+
+    return WEATHER_CODES.get(code, "Unknown weather condition")
+
+
+def validate_coordinates(latitude, longitude):
+    """Validate and convert latitude and longitude."""
+
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+
+    except (ValueError, TypeError):
+        raise ValueError("Latitude and longitude must be valid numbers.")
+
+    if not (-90 <= latitude <= 90):
+        raise ValueError("Latitude must be between -90 and 90.")
+
+    if not (-180 <= longitude <= 180):
+        raise ValueError("Longitude must be between -180 and 180.")
+
+    return latitude, longitude
+
+
+def fetch_weather_data(latitude, longitude):
+    """
+    Fetch current weather and seven-day forecast.
+
+    This shared function is used by both weather endpoints.
+    """
+
+    response = requests.get(
+        WEATHER_URL,
+        params={
+            "latitude": latitude,
+            "longitude": longitude,
+
+            "current": [
+                "temperature_2m",
+                "relative_humidity_2m",
+                "apparent_temperature",
+                "is_day",
+                "precipitation",
+                "rain",
+                "weather_code",
+                "cloud_cover",
+                "wind_speed_10m",
+                "wind_direction_10m"
+            ],
+
+            "daily": [
+                "weather_code",
+                "temperature_2m_max",
+                "temperature_2m_min",
+                "precipitation_sum",
+                "wind_speed_10m_max",
+                "sunrise",
+                "sunset"
+            ],
+
+            "timezone": "auto",
+            "forecast_days": 7
+        },
+        timeout=REQUEST_TIMEOUT
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    # Validate the basic structure of the weather response.
+    if not isinstance(data, dict):
+        raise ValueError("Invalid weather response.")
+
+    current = data.get("current")
+    daily = data.get("daily")
+
+    if not isinstance(current, dict) or not isinstance(daily, dict):
+        raise ValueError("Weather data is incomplete.")
+
+    # Add readable descriptions to current weather.
+    current_code = current.get("weather_code")
+    current["weather_description"] = get_weather_description(
+        current_code
+    )
+
+    # Add readable descriptions to the seven-day forecast.
+    daily_codes = daily.get("weather_code")
+
+    if not isinstance(daily_codes, list) or len(daily_codes) != 7:
+        raise ValueError("Seven-day forecast data is incomplete.")
+
+    daily["weather_description"] = [
+        get_weather_description(code)
+        for code in daily_codes
+    ]
+
+    return data
 
 
 # ------------------------------------------------------------
@@ -74,6 +175,7 @@ def error_response(message, status_code):
 
 @app.route("/api/health", methods=["GET"])
 def health_check():
+
     return jsonify({
         "success": True,
         "message": "SKYORA backend is running!",
@@ -106,12 +208,16 @@ def search_city():
         )
 
         response.raise_for_status()
+
         data = response.json()
 
-        # Return only the location details needed by the frontend.
+        if not isinstance(data, dict):
+            raise ValueError("Invalid city search response.")
+
         results = []
 
-        for place in data.get("results", []):
+        for place in data.get("results", []) or []:
+
             results.append({
                 "id": place.get("id"),
                 "name": place.get("name"),
@@ -130,10 +236,22 @@ def search_city():
         })
 
     except requests.Timeout:
-        return error_response("City search timed out. Please try again.", 504)
+        return error_response(
+            "City search timed out. Please try again.",
+            504
+        )
 
     except requests.RequestException:
-        return error_response("Unable to connect to the city search service.", 502)
+        return error_response(
+            "Unable to connect to the city search service.",
+            502
+        )
+
+    except ValueError:
+        return error_response(
+            "The city search service returned invalid data.",
+            502
+        )
 
 
 # ------------------------------------------------------------
@@ -153,209 +271,28 @@ def get_weather():
         )
 
     try:
-        latitude = float(latitude)
-        longitude = float(longitude)
-
-        if not (-90 <= latitude <= 90):
-            return error_response("Latitude must be between -90 and 90.", 400)
-
-        if not (-180 <= longitude <= 180):
-            return error_response("Longitude must be between -180 and 180.", 400)
-
-    except ValueError:
-        return error_response(
-            "Latitude and longitude must be valid numbers.",
-            400
+        latitude, longitude = validate_coordinates(
+            latitude,
+            longitude
         )
 
-    try:
-        response = requests.get(
-            WEATHER_URL,
-            params={
-                "latitude": latitude,
-                "longitude": longitude,
-                "current": [
-                    "temperature_2m",
-                    "relative_humidity_2m",
-                    "apparent_temperature",
-                    "is_day",
-                    "precipitation",
-                    "rain",
-                    "weather_code",
-                    "cloud_cover",
-                    "wind_speed_10m",
-                    "wind_direction_10m"
-                ],
-                "daily": [
-                    "weather_code",
-                    "temperature_2m_max",
-                    "temperature_2m_min",
-                    "precipitation_sum",
-                    "wind_speed_10m_max",
-                    "sunrise",
-                    "sunset"
-                ],
-                "timezone": "auto",
-                "forecast_days": 7
-            },
-            timeout=REQUEST_TIMEOUT
-        )
-
-        response.raise_for_status()
-        data = response.json()
-
-        current = data.get("current", {})
-        daily = data.get("daily", {})
-
-        # Add readable weather description to current conditions.
-        current_code = current.get("weather_code")
-        current["weather_description"] = get_weather_description(current_code)
-
-        # Add readable descriptions for all forecast days.
-        daily_codes = daily.get("weather_code", [])
-
-        daily["weather_description"] = [
-            get_weather_description(code)
-            for code in daily_codes
-        ]
+        data = fetch_weather_data(latitude, longitude)
 
         return jsonify({
             "success": True,
+
             "location": {
                 "latitude": data.get("latitude"),
                 "longitude": data.get("longitude"),
                 "timezone": data.get("timezone")
             },
-            "current": current,
-            "daily": daily
+
+            "current": data["current"],
+            "daily": data["daily"]
         })
 
-    except requests.Timeout:
-        return error_response("Weather request timed out. Please try again.", 504)
-
-    except requests.RequestException:
-        return error_response("Unable to retrieve weather data.", 502)
-
-
-
-# ------------------------------------------------------------
-# 4. WEATHER FOR A SELECTED LOCATION
-# ------------------------------------------------------------
-
-@app.route("/api/weather/location", methods=["POST"])
-def get_weather_for_location():
-
-    # Read the selected location sent by the frontend.
-    data = request.get_json(silent=True)
-
-    if not isinstance(data, dict):
-        return error_response("A valid JSON request body is required.", 400)
-
-    location = data.get("location")
-
-    if not isinstance(location, dict):
-        return error_response("Location details are required.", 400)
-
-    # Validate the selected location's coordinates.
-    latitude = location.get("latitude")
-    longitude = location.get("longitude")
-
-    if latitude is None or longitude is None:
-        return error_response(
-            "Selected location must contain latitude and longitude.",
-            400
-        )
-
-    try:
-        latitude = float(latitude)
-        longitude = float(longitude)
-
-        if not (-90 <= latitude <= 90):
-            return error_response("Invalid latitude.", 400)
-
-        if not (-180 <= longitude <= 180):
-            return error_response("Invalid longitude.", 400)
-
-    except (ValueError, TypeError):
-        return error_response(
-            "Latitude and longitude must be valid numbers.",
-            400
-        )
-
-    # Validate the selected location's name.
-    name = location.get("name")
-
-    if not isinstance(name, str) or not name.strip():
-        return error_response("Selected location must have a name.", 400)
-
-    try:
-        response = requests.get(
-            WEATHER_URL,
-            params={
-                "latitude": latitude,
-                "longitude": longitude,
-                "current": [
-                    "temperature_2m",
-                    "relative_humidity_2m",
-                    "apparent_temperature",
-                    "is_day",
-                    "precipitation",
-                    "rain",
-                    "weather_code",
-                    "cloud_cover",
-                    "wind_speed_10m",
-                    "wind_direction_10m"
-                ],
-                "daily": [
-                    "weather_code",
-                    "temperature_2m_max",
-                    "temperature_2m_min",
-                    "precipitation_sum",
-                    "wind_speed_10m_max",
-                    "sunrise",
-                    "sunset"
-                ],
-                "timezone": "auto",
-                "forecast_days": 7
-            },
-            timeout=REQUEST_TIMEOUT
-        )
-
-        response.raise_for_status()
-        weather_data = response.json()
-
-        current = weather_data.get("current", {})
-        daily = weather_data.get("daily", {})
-
-        # Convert current weather code into readable text.
-        current_code = current.get("weather_code")
-        current["weather_description"] = get_weather_description(
-            current_code
-        )
-
-        # Convert forecast weather codes into readable text.
-        daily_codes = daily.get("weather_code", [])
-
-        daily["weather_description"] = [
-            get_weather_description(code)
-            for code in daily_codes
-        ]
-
-        return jsonify({
-            "success": True,
-            "location": {
-                "id": location.get("id"),
-                "name": name.strip(),
-                "admin1": location.get("admin1"),
-                "country": location.get("country"),
-                "latitude": weather_data.get("latitude"),
-                "longitude": weather_data.get("longitude"),
-                "timezone": weather_data.get("timezone"),
-                "elevation": location.get("elevation")
-            },
-            "current": current,
-            "daily": daily
-        })
+    except ValueError as error:
+        return error_response(str(error), 400)
 
     except requests.Timeout:
         return error_response(
@@ -369,7 +306,7 @@ def get_weather_for_location():
             502
         )
 
-    except ValueError:
+    except (TypeError, KeyError):
         return error_response(
             "The weather service returned invalid data.",
             502
@@ -377,7 +314,96 @@ def get_weather_for_location():
 
 
 # ------------------------------------------------------------
-# 4. START FLASK SERVER
+# 4. WEATHER FOR A SELECTED LOCATION
+# ------------------------------------------------------------
+
+@app.route("/api/weather/location", methods=["POST"])
+def get_weather_for_location():
+
+    # Read the selected location sent by the frontend.
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return error_response(
+            "A valid JSON request body is required.",
+            400
+        )
+
+    location = data.get("location")
+
+    if not isinstance(location, dict):
+        return error_response(
+            "Location details are required.",
+            400
+        )
+
+    latitude = location.get("latitude")
+    longitude = location.get("longitude")
+
+    if latitude is None or longitude is None:
+        return error_response(
+            "Selected location must contain latitude and longitude.",
+            400
+        )
+
+    name = location.get("name")
+
+    if not isinstance(name, str) or not name.strip():
+        return error_response(
+            "Selected location must have a name.",
+            400
+        )
+
+    try:
+        latitude, longitude = validate_coordinates(
+            latitude,
+            longitude
+        )
+
+        weather_data = fetch_weather_data(latitude, longitude)
+
+        return jsonify({
+            "success": True,
+
+            "location": {
+                "id": location.get("id"),
+                "name": name.strip(),
+                "admin1": location.get("admin1"),
+                "country": location.get("country"),
+                "latitude": weather_data.get("latitude"),
+                "longitude": weather_data.get("longitude"),
+                "timezone": weather_data.get("timezone"),
+                "elevation": location.get("elevation")
+            },
+
+            "current": weather_data["current"],
+            "daily": weather_data["daily"]
+        })
+
+    except ValueError as error:
+        return error_response(str(error), 400)
+
+    except requests.Timeout:
+        return error_response(
+            "Weather request timed out. Please try again.",
+            504
+        )
+
+    except requests.RequestException:
+        return error_response(
+            "Unable to retrieve weather data.",
+            502
+        )
+
+    except (TypeError, KeyError):
+        return error_response(
+            "The weather service returned invalid data.",
+            502
+        )
+
+
+# ------------------------------------------------------------
+# START FLASK SERVER
 # ------------------------------------------------------------
 
 if __name__ == "__main__":
