@@ -1,0 +1,245 @@
+
+# ============================================================
+# SKYORA - Weather Intelligence Platform
+# Member 1: Flask Backend and Live Weather Integration
+# ============================================================
+
+from flask import Flask, jsonify, request
+import requests
+
+app = Flask(__name__)
+
+# Open-Meteo API endpoints
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+
+REQUEST_TIMEOUT = 15
+
+
+# ------------------------------------------------------------
+# WEATHER CODE DESCRIPTIONS
+# ------------------------------------------------------------
+
+WEATHER_CODES = {
+    0: "Clear sky",
+    1: "Mainly clear",
+    2: "Partly cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Depositing rime fog",
+    51: "Light drizzle",
+    53: "Moderate drizzle",
+    55: "Dense drizzle",
+    56: "Light freezing drizzle",
+    57: "Dense freezing drizzle",
+    61: "Slight rain",
+    63: "Moderate rain",
+    65: "Heavy rain",
+    66: "Light freezing rain",
+    67: "Heavy freezing rain",
+    71: "Slight snowfall",
+    73: "Moderate snowfall",
+    75: "Heavy snowfall",
+    77: "Snow grains",
+    80: "Slight rain showers",
+    81: "Moderate rain showers",
+    82: "Violent rain showers",
+    85: "Slight snow showers",
+    86: "Heavy snow showers",
+    95: "Thunderstorm",
+    96: "Thunderstorm with slight hail",
+    99: "Thunderstorm with heavy hail"
+}
+
+
+def get_weather_description(code):
+    """Convert an Open-Meteo weather code into readable text."""
+    return WEATHER_CODES.get(code, "Unknown weather condition")
+
+
+# ------------------------------------------------------------
+# COMMON ERROR RESPONSE
+# ------------------------------------------------------------
+
+def error_response(message, status_code):
+    return jsonify({
+        "success": False,
+        "error": message
+    }), status_code
+
+
+# ------------------------------------------------------------
+# 1. HEALTH CHECK
+# ------------------------------------------------------------
+
+@app.route("/api/health", methods=["GET"])
+def health_check():
+    return jsonify({
+        "success": True,
+        "message": "SKYORA backend is running!",
+        "application": "SKYORA"
+    })
+
+
+# ------------------------------------------------------------
+# 2. CITY SEARCH
+# ------------------------------------------------------------
+
+@app.route("/api/search", methods=["GET"])
+def search_city():
+
+    city = request.args.get("city", "").strip()
+
+    if not city:
+        return error_response("Please provide a city name.", 400)
+
+    try:
+        response = requests.get(
+            GEOCODING_URL,
+            params={
+                "name": city,
+                "count": 5,
+                "language": "en",
+                "format": "json"
+            },
+            timeout=REQUEST_TIMEOUT
+        )
+
+        response.raise_for_status()
+        data = response.json()
+
+        # Return only the location details needed by the frontend.
+        results = []
+
+        for place in data.get("results", []):
+            results.append({
+                "id": place.get("id"),
+                "name": place.get("name"),
+                "admin1": place.get("admin1"),
+                "country": place.get("country"),
+                "latitude": place.get("latitude"),
+                "longitude": place.get("longitude"),
+                "timezone": place.get("timezone"),
+                "elevation": place.get("elevation")
+            })
+
+        return jsonify({
+            "success": True,
+            "count": len(results),
+            "results": results
+        })
+
+    except requests.Timeout:
+        return error_response("City search timed out. Please try again.", 504)
+
+    except requests.RequestException:
+        return error_response("Unable to connect to the city search service.", 502)
+
+
+# ------------------------------------------------------------
+# 3. CURRENT WEATHER AND SEVEN-DAY FORECAST
+# ------------------------------------------------------------
+
+@app.route("/api/weather", methods=["GET"])
+def get_weather():
+
+    latitude = request.args.get("latitude")
+    longitude = request.args.get("longitude")
+
+    if latitude is None or longitude is None:
+        return error_response(
+            "Latitude and longitude are required.",
+            400
+        )
+
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+
+        if not (-90 <= latitude <= 90):
+            return error_response("Latitude must be between -90 and 90.", 400)
+
+        if not (-180 <= longitude <= 180):
+            return error_response("Longitude must be between -180 and 180.", 400)
+
+    except ValueError:
+        return error_response(
+            "Latitude and longitude must be valid numbers.",
+            400
+        )
+
+    try:
+        response = requests.get(
+            WEATHER_URL,
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": [
+                    "temperature_2m",
+                    "relative_humidity_2m",
+                    "apparent_temperature",
+                    "is_day",
+                    "precipitation",
+                    "rain",
+                    "weather_code",
+                    "cloud_cover",
+                    "wind_speed_10m",
+                    "wind_direction_10m"
+                ],
+                "daily": [
+                    "weather_code",
+                    "temperature_2m_max",
+                    "temperature_2m_min",
+                    "precipitation_sum",
+                    "wind_speed_10m_max",
+                    "sunrise",
+                    "sunset"
+                ],
+                "timezone": "auto",
+                "forecast_days": 7
+            },
+            timeout=REQUEST_TIMEOUT
+        )
+
+        response.raise_for_status()
+        data = response.json()
+
+        current = data.get("current", {})
+        daily = data.get("daily", {})
+
+        # Add readable weather description to current conditions.
+        current_code = current.get("weather_code")
+        current["weather_description"] = get_weather_description(current_code)
+
+        # Add readable descriptions for all forecast days.
+        daily_codes = daily.get("weather_code", [])
+
+        daily["weather_description"] = [
+            get_weather_description(code)
+            for code in daily_codes
+        ]
+
+        return jsonify({
+            "success": True,
+            "location": {
+                "latitude": data.get("latitude"),
+                "longitude": data.get("longitude"),
+                "timezone": data.get("timezone")
+            },
+            "current": current,
+            "daily": daily
+        })
+
+    except requests.Timeout:
+        return error_response("Weather request timed out. Please try again.", 504)
+
+    except requests.RequestException:
+        return error_response("Unable to retrieve weather data.", 502)
+
+
+# ------------------------------------------------------------
+# 4. START FLASK SERVER
+# ------------------------------------------------------------
+
+if __name__ == "__main__":
+    app.run(debug=True)
