@@ -277,6 +277,48 @@ class SKYORATestCase(unittest.TestCase):
         self.assertFalse(response.get_json()["success"])
 
 
+    # TEST 10: CITY SEARCH TIMEOUT
+
+    @patch("app.requests.get")
+    def test_city_search_timeout(self, mock_get):
+
+        mock_get.side_effect = requests.Timeout
+
+        response = self.client.get("/api/search?city=Vadodara")
+
+        self.assertEqual(response.status_code, 504)
+        self.assertFalse(response.get_json()["success"])
+
+
+    # TEST 11: CITY SEARCH CONNECTION FAILURE
+
+    @patch("app.requests.get")
+    def test_city_search_connection_failure(self, mock_get):
+
+        mock_get.side_effect = requests.ConnectionError
+
+        response = self.client.get("/api/search?city=Vadodara")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(response.get_json()["success"])
+
+
+    # TEST 12: INVALID CITY SEARCH RESPONSE
+
+    @patch("app.requests.get")
+    def test_city_search_invalid_response(self, mock_get):
+
+        mock_response = Mock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.side_effect = ValueError("Invalid JSON")
+
+        mock_get.return_value = mock_response
+
+        response = self.client.get("/api/search?city=Vadodara")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(response.get_json()["success"])
+
 # ------------------------------------------------------------
 # RUN TESTS
 # ------------------------------------------------------------
