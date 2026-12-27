@@ -19,6 +19,10 @@ WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT = 15
 
 
+class WeatherServiceError(Exception):
+    """Raised when the external weather service returns invalid data."""
+    pass
+
 # ------------------------------------------------------------
 # WEATHER CODE DESCRIPTIONS
 # ------------------------------------------------------------
@@ -97,7 +101,10 @@ def fetch_weather_data(latitude, longitude):
     """
     Fetch current weather and seven-day forecast.
 
-    This shared function is used by both weather endpoints.
+    Raises:
+        requests.Timeout: If the API request times out.
+        requests.RequestException: If the API request fails.
+        WeatherServiceError: If the API returns invalid or incomplete data.
     """
 
     response = requests.get(
@@ -105,7 +112,6 @@ def fetch_weather_data(latitude, longitude):
         params={
             "latitude": latitude,
             "longitude": longitude,
-
             "current": [
                 "temperature_2m",
                 "relative_humidity_2m",
@@ -118,7 +124,6 @@ def fetch_weather_data(latitude, longitude):
                 "wind_speed_10m",
                 "wind_direction_10m"
             ],
-
             "daily": [
                 "weather_code",
                 "temperature_2m_max",
@@ -128,7 +133,6 @@ def fetch_weather_data(latitude, longitude):
                 "sunrise",
                 "sunset"
             ],
-
             "timezone": "auto",
             "forecast_days": 7
         },
@@ -137,29 +141,35 @@ def fetch_weather_data(latitude, longitude):
 
     response.raise_for_status()
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise WeatherServiceError(
+            "Weather service returned invalid JSON."
+        ) from error
 
-    # Validate the basic structure of the weather response.
     if not isinstance(data, dict):
-        raise ValueError("Invalid weather response.")
+        raise WeatherServiceError("Invalid weather response.")
 
     current = data.get("current")
     daily = data.get("daily")
 
     if not isinstance(current, dict) or not isinstance(daily, dict):
-        raise ValueError("Weather data is incomplete.")
+        raise WeatherServiceError("Weather data is incomplete.")
 
-    # Add readable descriptions to current weather.
-    current_code = current.get("weather_code")
-    current["weather_description"] = get_weather_description(
-        current_code
-    )
+    if "weather_code" not in current:
+        raise WeatherServiceError("Current weather code is missing.")
 
-    # Add readable descriptions to the seven-day forecast.
     daily_codes = daily.get("weather_code")
 
     if not isinstance(daily_codes, list) or len(daily_codes) != 7:
-        raise ValueError("Seven-day forecast data is incomplete.")
+        raise WeatherServiceError(
+            "Seven-day forecast data is incomplete."
+        )
+
+    current["weather_description"] = get_weather_description(
+        current["weather_code"]
+    )
 
     daily["weather_description"] = [
         get_weather_description(code)
@@ -292,7 +302,13 @@ def get_weather():
         })
 
     except ValueError as error:
-        return error_response(str(error), 400)
+     return error_response(str(error), 400)
+
+    except WeatherServiceError:
+     return error_response(
+        "The weather service returned invalid or incomplete data.",
+        502
+    )
 
     except requests.Timeout:
         return error_response(
