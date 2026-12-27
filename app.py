@@ -237,6 +237,145 @@ def get_weather():
         return error_response("Unable to retrieve weather data.", 502)
 
 
+
+# ------------------------------------------------------------
+# 4. WEATHER FOR A SELECTED LOCATION
+# ------------------------------------------------------------
+
+@app.route("/api/weather/location", methods=["POST"])
+def get_weather_for_location():
+
+    # Read the selected location sent by the frontend.
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return error_response("A valid JSON request body is required.", 400)
+
+    location = data.get("location")
+
+    if not isinstance(location, dict):
+        return error_response("Location details are required.", 400)
+
+    # Validate the selected location's coordinates.
+    latitude = location.get("latitude")
+    longitude = location.get("longitude")
+
+    if latitude is None or longitude is None:
+        return error_response(
+            "Selected location must contain latitude and longitude.",
+            400
+        )
+
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+
+        if not (-90 <= latitude <= 90):
+            return error_response("Invalid latitude.", 400)
+
+        if not (-180 <= longitude <= 180):
+            return error_response("Invalid longitude.", 400)
+
+    except (ValueError, TypeError):
+        return error_response(
+            "Latitude and longitude must be valid numbers.",
+            400
+        )
+
+    # Validate the selected location's name.
+    name = location.get("name")
+
+    if not isinstance(name, str) or not name.strip():
+        return error_response("Selected location must have a name.", 400)
+
+    try:
+        response = requests.get(
+            WEATHER_URL,
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": [
+                    "temperature_2m",
+                    "relative_humidity_2m",
+                    "apparent_temperature",
+                    "is_day",
+                    "precipitation",
+                    "rain",
+                    "weather_code",
+                    "cloud_cover",
+                    "wind_speed_10m",
+                    "wind_direction_10m"
+                ],
+                "daily": [
+                    "weather_code",
+                    "temperature_2m_max",
+                    "temperature_2m_min",
+                    "precipitation_sum",
+                    "wind_speed_10m_max",
+                    "sunrise",
+                    "sunset"
+                ],
+                "timezone": "auto",
+                "forecast_days": 7
+            },
+            timeout=REQUEST_TIMEOUT
+        )
+
+        response.raise_for_status()
+        weather_data = response.json()
+
+        current = weather_data.get("current", {})
+        daily = weather_data.get("daily", {})
+
+        # Convert current weather code into readable text.
+        current_code = current.get("weather_code")
+        current["weather_description"] = get_weather_description(
+            current_code
+        )
+
+        # Convert forecast weather codes into readable text.
+        daily_codes = daily.get("weather_code", [])
+
+        daily["weather_description"] = [
+            get_weather_description(code)
+            for code in daily_codes
+        ]
+
+        return jsonify({
+            "success": True,
+            "location": {
+                "id": location.get("id"),
+                "name": name.strip(),
+                "admin1": location.get("admin1"),
+                "country": location.get("country"),
+                "latitude": weather_data.get("latitude"),
+                "longitude": weather_data.get("longitude"),
+                "timezone": weather_data.get("timezone"),
+                "elevation": location.get("elevation")
+            },
+            "current": current,
+            "daily": daily
+        })
+
+    except requests.Timeout:
+        return error_response(
+            "Weather request timed out. Please try again.",
+            504
+        )
+
+    except requests.RequestException:
+        return error_response(
+            "Unable to retrieve weather data.",
+            502
+        )
+
+    except ValueError:
+        return error_response(
+            "The weather service returned invalid data.",
+            502
+        )
+
+
 # ------------------------------------------------------------
 # 4. START FLASK SERVER
 # ------------------------------------------------------------
