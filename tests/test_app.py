@@ -319,6 +319,59 @@ class SKYORATestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertFalse(response.get_json()["success"])
 
+
+
+    # TEST 13: INVALID RESULTS STRUCTURE
+
+    @patch("app.requests.get")
+    def test_city_search_invalid_results_structure(self, mock_get):
+
+        mock_response = self.make_mock_response({
+            "results": "invalid"
+        })
+
+        mock_get.return_value = mock_response
+
+        response = self.client.get("/api/search?city=Vadodara")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(response.get_json()["success"])
+
+
+    # TEST 14: INVALID LOCATION RECORDS ARE FILTERED
+
+    @patch("app.requests.get")
+    def test_city_search_filters_invalid_locations(self, mock_get):
+
+        mock_response = self.make_mock_response({
+            "results": [
+                {
+                    "id": 1,
+                    "name": "Vadodara",
+                    "latitude": 22.30,
+                    "longitude": 73.18
+                },
+                {
+                    "id": 2,
+                    "name": "Invalid Place",
+                    "latitude": 200,
+                    "longitude": 73.18
+                },
+                "invalid record"
+            ]
+        })
+
+        mock_get.return_value = mock_response
+
+        response = self.client.get("/api/search?city=Vadodara")
+
+        result = response.get_json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["name"], "Vadodara")
+
+
 # ------------------------------------------------------------
 # RUN TESTS
 # ------------------------------------------------------------

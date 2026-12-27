@@ -197,15 +197,18 @@ def health_check():
 # 2. CITY SEARCH
 # ------------------------------------------------------------
 
+
 @app.route("/api/search", methods=["GET"])
 def search_city():
 
+    # Get and validate the city name.
     city = request.args.get("city", "").strip()
 
     if not city:
         return error_response("Please provide a city name.", 400)
 
     try:
+        # Request matching locations from Open-Meteo.
         response = requests.get(
             GEOCODING_URL,
             params={
@@ -219,22 +222,56 @@ def search_city():
 
         response.raise_for_status()
 
-        data = response.json()
+        # Parse the external API response.
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise ValueError("Invalid JSON response.") from error
 
+        # Validate the main response structure.
         if not isinstance(data, dict):
             raise ValueError("Invalid city search response.")
 
+        raw_results = data.get("results", [])
+
+        if raw_results is None:
+            raw_results = []
+
+        if not isinstance(raw_results, list):
+            raise ValueError("Invalid city search results.")
+
         results = []
 
-        for place in data.get("results", []) or []:
+        # Validate each location record.
+        for place in raw_results:
 
+            if not isinstance(place, dict):
+                continue
+
+            name = place.get("name")
+            latitude = place.get("latitude")
+            longitude = place.get("longitude")
+
+            # A valid location needs a name and coordinates.
+            if not isinstance(name, str) or not name.strip():
+                continue
+
+            try:
+                latitude, longitude = validate_coordinates(
+                    latitude,
+                    longitude
+                )
+            except ValueError:
+                continue
+
+            # Add only validated location records.
             results.append({
                 "id": place.get("id"),
-                "name": place.get("name"),
+                "name": name.strip(),
                 "admin1": place.get("admin1"),
                 "country": place.get("country"),
-                "latitude": place.get("latitude"),
-                "longitude": place.get("longitude"),
+                "latitude": latitude,
+                "longitude": longitude,
                 "timezone": place.get("timezone"),
                 "elevation": place.get("elevation")
             })
@@ -262,6 +299,7 @@ def search_city():
             "The city search service returned invalid data.",
             502
         )
+
 
 
 # ------------------------------------------------------------
